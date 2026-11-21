@@ -346,6 +346,9 @@ func isStaleRemoteStatus(st *types.EpisodeStatusFile) bool {
 
 func getEpisodeStatusLabel(mp3Path string) (string, string) {
 	st := episode.GetOrCreateEpisodeStatus(mp3Path)
+	if st.Status == types.StateAllAds {
+		return "All Ads", "cyan"
+	}
 	if st.Status == StateDone || st.Status == StateCopiedBack || episode.IsEpisodeCompleted(mp3Path) {
 		return "Clean", "green"
 	}

@@ -78,3 +78,25 @@ func keptSeconds(segs [][2]float64) float64 {
 	}
 	return total
 }
+
+func TestSaveDetectedCutsJSONDoesNotRepeatCutsAcrossRuns(t *testing.T) {
+	t.Parallel()
+	mp3 := filepath.Join(t.TempDir(), "ep.mp3")
+	boilerplate := types.AdSegment{Start: 118.31, End: 150.42, Reason: "boilerplate"}
+	SaveCutsJSON(mp3, 151.5, []types.AdSegment{{Start: 0, End: 113.28, Reason: "plug"}, boilerplate}, nil, true)
+	result := SaveDetectedCutsJSON(mp3, 151.5, []types.AdSegment{{Start: 0, End: 150.42, Reason: "whole promo"}, boilerplate}, nil, true, false)
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	var saved types.CutsData
+	data, err := os.ReadFile(result.CutsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.CutIntervals) != 3 {
+		t.Fatalf("want 3 distinct cuts, got %+v", saved.CutIntervals)
+	}
+}

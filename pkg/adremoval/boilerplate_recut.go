@@ -86,6 +86,9 @@ func planBoilerplateRecut(mainMP3File, precutFile, baseName string, totalDuratio
 	if !util.FileExists(baseName + ".cuts.json") {
 		return plan, skipNoCuts
 	}
+	if episode.IsAllAds(mainMP3File) {
+		return plan, skipCovered
+	}
 	if !util.FileExists(precutFile) && episode.IsEpisodeClean(mainMP3File) && hasRecordedCuts(baseName) {
 		return plan, skipNoPrecut
 	}

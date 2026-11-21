@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -61,5 +62,20 @@ func TestOutForQuietWritesNothing(t *testing.T) {
 	// point is that the call is safe and unconditional.
 	if n == 0 {
 		t.Error("expected the formatted length to be reported")
+	}
+}
+
+func TestLiveProgressNeedsATerminal(t *testing.T) {
+	var buf bytes.Buffer
+	if liveProgressFor(CLIOptions{Out: &buf}) != nil {
+		t.Error("a non-terminal writer must not receive in-place redraws")
+	}
+	f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if liveProgressFor(CLIOptions{Out: f}) != nil || feedCheckProgress(CLIOptions{Out: f}) != nil {
+		t.Error("output redirected to a file must not receive in-place redraws")
 	}
 }

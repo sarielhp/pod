@@ -101,7 +101,7 @@ func SaveDetectedCutsJSON(mainFile string, totalDuration float64, adSegments []t
 		existingRaw, existingMerged, existingCutsData = loadExistingCuts(cutsFile)
 	}
 	combined := append(existingRaw, adSegments...)
-	combined = sanitizeAdSegments(combined, totalDuration)
+	combined = dedupeAdSegments(sanitizeAdSegments(combined, totalDuration))
 	combined = PreserveGaps(combined, preserved)
 
 	formattedRaw := buildCutEntries(combined)
@@ -160,6 +160,23 @@ func SaveDetectedCutsJSON(mainFile string, totalDuration float64, adSegments []t
 		KeepSegments: keep,
 		Changed:      true,
 	}
+}
+
+// dedupeAdSegments drops a segment whose rounded bounds repeat an earlier one.
+// Each run merges its cuts into those already on file, and boilerplate is
+// re-detected every time, so without this the file grows a copy per run.
+func dedupeAdSegments(ads []types.AdSegment) []types.AdSegment {
+	seen := make(map[[2]float64]bool, len(ads))
+	out := ads[:0:0]
+	for _, ad := range ads {
+		key := [2]float64{util.RoundFloat(ad.Start, 2), util.RoundFloat(ad.End, 2)}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, ad)
+	}
+	return out
 }
 
 func failedCutsResult(cutsFile string, keep [][2]float64, err error, quiet bool) types.CutsResult {

@@ -193,6 +193,13 @@ func UpdateEpisodeStatus(audioPath string, mutate func(*types.EpisodeStatusFile)
 	return nil
 }
 
+// IsAllAds reports whether ad removal found the whole episode to be
+// promotional, so there is no ad-free audio to publish.
+func IsAllAds(audioPath string) bool {
+	st, err := LoadEpisodeStatus(StatusPathFor(audioPath))
+	return err == nil && st != nil && st.Status == types.StateAllAds
+}
+
 func IsEpisodeCompleted(audioPath string) bool {
 	statPath := StatusPathFor(audioPath)
 	st, err := LoadEpisodeStatus(statPath)
@@ -203,7 +210,7 @@ func IsEpisodeCompleted(audioPath string) bool {
 		if st.Status == types.StateNeedsAdR || st.Status == types.StateFailed {
 			return false
 		}
-		if st.Status == types.StateDone || st.Status == types.StateCopiedBack || st.Status == types.StateArchived {
+		if st.Status == types.StateDone || st.Status == types.StateCopiedBack || st.Status == types.StateArchived || st.Status == types.StateAllAds {
 			return true
 		}
 	}

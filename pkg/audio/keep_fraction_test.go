@@ -51,7 +51,7 @@ func TestCheckKeepFractionExplainsTheRefusal(t *testing.T) {
 func TestCutReportsWhyItRefused(t *testing.T) {
 	path := writeSilentWav(t, 20)
 	err := NewFFmpegProcessor().Cut(context.Background(), path, [][2]float64{{0, 1}}, filepath.Join(t.TempDir(), "out.wav"))
-	if err == nil || !strings.Contains(err.Error(), "implausible timestamps") {
+	if err == nil || !strings.Contains(err.Error(), "--force llm") {
 		t.Fatalf("Cut should carry the refusal reason, got %v", err)
 	}
 }

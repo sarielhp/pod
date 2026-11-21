@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"pod/pkg/backend"
+	"pod/pkg/episode"
 	"pod/pkg/podsite"
 	"pod/pkg/util"
 )
@@ -54,6 +55,9 @@ func siteShow(sub Subscription, podDir string) podsite.Show {
 func siteEpisodes(podDir string, episodes []LocalEpisodeMeta) []podsite.Episode {
 	out := make([]podsite.Episode, 0, len(episodes))
 	for _, ep := range episodes {
+		if episode.IsAllAds(filepath.Join(podDir, filepath.FromSlash(ep.Filename))) {
+			continue
+		}
 		out = append(out, podsite.Episode{
 			PublishedAt: ep.PublishedAt,
 			Filename:    ep.Filename,

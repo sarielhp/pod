@@ -78,27 +78,37 @@ func ValidateWavFile(filePath string) bool {
 }
 
 // CheckKeepFraction returns an error when a cut would keep so little of the
-// source that the detector must have returned implausible timestamps, and nil
+// source that the cut is suspect, and nil
 // when the cut is plausible or the source duration is unknown.
 func CheckKeepFraction(inputFile string, keepSegments [][2]float64) error {
 	return checkKeepFraction(inputFile, GetAudioDuration(inputFile), keepSegments)
 }
 
-func checkKeepFraction(inputFile string, sourceDuration float64, keepSegments [][2]float64) error {
-	if sourceDuration <= 0 {
-		return nil
-	}
+// KeepsTooLittle reports whether keeping keepSegments of a source of the given
+// duration falls below the floor that a cut is refused under. An unknown
+// duration never does.
+func KeepsTooLittle(sourceDuration float64, keepSegments [][2]float64) bool {
+	return sourceDuration > 0 && keptSeconds(keepSegments) < sourceDuration*minKeepFraction
+}
+
+func keptSeconds(keepSegments [][2]float64) float64 {
 	kept := 0.0
 	for _, seg := range keepSegments {
 		if seg[1] > seg[0] {
 			kept += seg[1] - seg[0]
 		}
 	}
-	if kept >= sourceDuration*minKeepFraction {
+	return kept
+}
+
+func checkKeepFraction(inputFile string, sourceDuration float64, keepSegments [][2]float64) error {
+	if !KeepsTooLittle(sourceDuration, keepSegments) {
 		return nil
 	}
-	return fmt.Errorf("refusing to cut %s: the requested cut would keep only %.1fs of %.1fs (%.1f%%, floor %.0f%%), which usually means the ad detector returned implausible timestamps; --force llm discards the saved cuts and detects again",
-		inputFile, kept, sourceDuration, kept/sourceDuration*100, minKeepFraction*100)
+	kept := keptSeconds(keepSegments)
+	cutsFile := util.StripExt(strings.TrimSuffix(inputFile, ".precut")) + ".cuts.json"
+	return fmt.Errorf("refusing to cut %s: the requested cut would keep only %.1fs of %.1fs (%.1f%%, floor %.0f%%). Check the reasons in %s: if the timestamps are wrong, --force llm discards the saved cuts and detects again; if the episode really is all promotion, 'pod queue remove' drops it",
+		inputFile, kept, sourceDuration, kept/sourceDuration*100, minKeepFraction*100, cutsFile)
 }
 
 func KeepFractionIsPlausible(inputFile string, keepSegments [][2]float64) bool {

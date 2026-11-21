@@ -16,6 +16,7 @@ const (
 	StateArchived              EpisodeState = "archived"
 	StateFailed                EpisodeState = "failed"
 	StateNeedsAdR              EpisodeState = "needs_adr"
+	StateAllAds                EpisodeState = "all_ads"
 )
 
 type EpisodeAudioMeta struct {

@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"fmt"
 	"io"
 	"os"
 
@@ -164,6 +165,30 @@ func progressFor(cli CLIOptions) io.Writer {
 		return io.Discard
 	}
 	return outFor(cli)
+}
+
+// liveProgressFor is the stream for in-place counters that redraw one line
+// with \r and an erase-line escape, or nil when there is nowhere to redraw:
+// under --quiet, or when output is not a terminal. Piped to a log, each redraw
+// would otherwise land as its own copy of the line.
+func liveProgressFor(cli CLIOptions) io.Writer {
+	w := progressFor(cli)
+	f, ok := w.(*os.File)
+	if !ok {
+		return nil
+	}
+	fi, err := f.Stat()
+	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return nil
+	}
+	return w
+}
+
+// clearLiveProgress erases the in-place counter, if one was drawn.
+func clearLiveProgress(cli CLIOptions) {
+	if w := liveProgressFor(cli); w != nil {
+		fmt.Fprint(w, "\r\x1b[K")
+	}
 }
 
 // errFor is the stream for warnings and errors. Unlike outFor it ignores

@@ -378,7 +378,7 @@ func runSubscriptionDirectDownloads(store *podcast.SubscriptionStore, cfg Config
 
 	start := time.Now()
 	plans := lib.PlanSubscriptionDownloads(targets, opts, feedCheckProgress(cli))
-	fmt.Fprint(progressFor(cli), "\r\x1b[K")
+	clearLiveProgress(cli)
 	reportSubDownloadPlans(plans, time.Since(start), cli)
 
 	if cli.DryRun {
@@ -407,14 +407,14 @@ func downloadFailuresError(res podcast.SubscriptionDownloadResult) error {
 }
 
 // feedCheckProgress returns the in-place counter shown while feeds are read,
-// or nil when the caller asked for quiet.
+// or nil under --quiet or when output is not a terminal.
 func feedCheckProgress(cli CLIOptions) func(done, total int) {
-	if cli.Quiet {
+	w := liveProgressFor(cli)
+	if w == nil {
 		return nil
 	}
 	return func(done, total int) {
-		fmt.Fprintf(outFor(cli), "\rChecking feeds for new episodes (%d/%d)...\x1b[K", done, total)
-		os.Stdout.Sync()
+		fmt.Fprintf(w, "\rChecking feeds for new episodes (%d/%d)...\x1b[K", done, total)
 	}
 }
 

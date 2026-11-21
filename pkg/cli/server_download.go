@@ -124,14 +124,11 @@ func planServerDownloads(b backend.Backend, config Config, cli CLIOptions, podca
 	index := podcast.BuildEpisodeIndex(b, podcasts)
 
 	progress := func(_, _ int) {}
-	if !cli.Quiet {
-		progress = func(done, total int) {
-			fmt.Fprintf(outFor(cli), "\rChecking feeds for new episodes (%d/%d)...\x1b[K", done, total)
-			os.Stdout.Sync()
-		}
+	if live := feedCheckProgress(cli); live != nil {
+		progress = live
 	}
 	plans := podcast.PlanDownloads(b, podcasts, index, downloadOptions(config, cli), progress)
-	fmt.Fprint(progressFor(cli), "\r\x1b[K")
+	clearLiveProgress(cli)
 	reportDownloadPlans(plans, time.Since(start), cli)
 	return plans
 }

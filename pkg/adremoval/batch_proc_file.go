@@ -382,6 +382,9 @@ func runLocalAdDetectionAndCutStep(transcriptionData *types.TranscriptionData, s
 	if cutsResult.Err != nil {
 		return false
 	}
+	if isAllAdEpisode(totalDuration, cutsResult.KeepSegments, boilerplate) {
+		return markAllAds(mainMP3File, adSegments, opts.Quiet)
+	}
 	t0Step3 := time.Now()
 	return executeLocalAudioCutting(sourceAudioFile, mainMP3File, precutFile, outputFile, cutsResult.KeepSegments, adSegments, totalDuration, cfg, opts, selectedProfile, fileStartTime, t0Step1, t0Step2, t0Step3)
 }
@@ -562,6 +565,49 @@ func installNoAdsOutput(source, output string) error {
 	}
 	_ = os.RemoveAll(workDir)
 	return nil
+}
+
+// minAllAdBoilerplateFraction is how much of an episode recorded boilerplate
+// must cover, on its own, before a cut that would leave almost nothing is taken
+// as an all-promotional episode rather than a detector misreading timestamps.
+const minAllAdBoilerplateFraction = 0.10
+
+// isAllAdEpisode reports whether a cut too drastic to perform is corroborated
+// by boilerplate: the LLM never sees the boilerplate passages, so when it marks
+// everything else as promotion and the boilerplate is a substantial part of
+// the episode, the two independent sources agree that nothing is left.
+func isAllAdEpisode(totalDuration float64, keepSegments [][2]float64, boilerplate []types.AdSegment) bool {
+	if !audio.KeepsTooLittle(totalDuration, keepSegments) || len(boilerplate) == 0 {
+		return false
+	}
+	covered := 0.0
+	for _, b := range format.MergeIntervals(append([]types.AdSegment(nil), boilerplate...)) {
+		covered += b.End - b.Start
+	}
+	return covered >= totalDuration*minAllAdBoilerplateFraction
+}
+
+// markAllAds records that the whole episode is promotional. The audio is left
+// untouched, the episode counts as processed so the queue drops it, and feeds
+// omit it because there is nothing ad-free to serve.
+func markAllAds(mainMP3File string, adSegments []types.AdSegment, quiet bool) bool {
+	err := episode.UpdateEpisodeStatus(mainMP3File, func(st *types.EpisodeStatusFile) {
+		st.Status = types.StateAllAds
+		st.Cleaned = types.EpisodeAudioMeta{}
+		st.Ads = make([]types.EpisodeAdCut, 0, len(adSegments))
+		for _, ad := range adSegments {
+			st.Ads = append(st.Ads, types.EpisodeAdCut(ad))
+		}
+	})
+	if err != nil {
+		util.Errorf("Error recording all-ad episode %s: %v", mainMP3File, err)
+		return false
+	}
+	if !quiet {
+		fmt.Println("The whole episode is promotional (ad cuts and recorded boilerplate agree).")
+		fmt.Println("Marked all-ads: the audio is left as is and feeds omit the episode.")
+	}
+	return true
 }
 
 func handleNoAdsDetected(mainMP3File, sourceAudioFile, outputFile string, totalDuration float64, selectedProfile types.LLMProfile, opts types.ProcOptions, fileStartTime, t0Step1, t0Step2 time.Time, preserved ...types.KeepSegment) {

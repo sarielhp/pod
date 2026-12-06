@@ -60,7 +60,17 @@ func SortQueueItems(items []QueueItem) {
 // QueuePodcasts lists the library's podcasts without assigning short IDs, so
 // that reading the queue never writes to a podcast's configuration.
 func (l *Library) QueuePodcasts() []PodcastDirEntry {
-	return ScanPodcastDirsReadOnly(l.cfg.PodcastsDir)
+	entries := ScanPodcastDirsReadOnly(l.cfg.PodcastsDir)
+	if l == nil || strings.TrimSpace(l.archive.Dir) == "" {
+		return entries
+	}
+	filtered := make([]PodcastDirEntry, 0, len(entries))
+	for _, e := range entries {
+		if !isUnderArchiveDir(e.Dir, l.archive.Dir) {
+			filtered = append(filtered, e)
+		}
+	}
+	return filtered
 }
 
 // PodcastQueue returns the ad-removal queue of one podcast.
@@ -205,31 +215,92 @@ func matchQueueEpisodes(podcasts []PodcastDirEntry, query string) []*ResolvedID 
 	return matches
 }
 
-// EnqueuePodcast adds every uncleaned episode of a podcast to its ad-removal
-// queue, skipping those already queued, and returns how many were added.
+// EnqueuePodcast adds every uncleaned, non-archived episode of a podcast to
+// its ad-removal queue, skipping those already queued, and returns how many
+// were added.
 func EnqueuePodcast(podDir string) (int, error) {
-	var candidates []string
-	for _, mp3 := range util.FindMP3Files(podDir) {
-		if episode.IsQueueAudioPath(mp3) && !episode.IsEpisodeClean(mp3) {
-			candidates = append(candidates, QueueFilename(podDir, mp3))
-		}
+	return enqueuePodcastWithArchive(podDir, "")
+}
+
+// EnqueueUncleanedPodcast adds every uncleaned, non-archived episode of podDir
+// to its ad-removal queue, respecting the library's configured archive dir.
+func (l *Library) EnqueueUncleanedPodcast(podDir string) (int, error) {
+	archiveDir := ""
+	if l != nil {
+		archiveDir = l.archive.Dir
 	}
-	if len(candidates) == 0 {
+	return enqueuePodcastWithArchive(podDir, archiveDir)
+}
+
+// IsEpisodeUncleanedOnDisk reports whether an episode on disk is eligible for
+// ad removal, not archived, and not yet clean.
+func (l *Library) IsEpisodeUncleanedOnDisk(podDir, mp3Path string) bool {
+	if !episode.IsQueueAudioPath(mp3Path) {
+		return false
+	}
+	archiveDir := ""
+	if l != nil {
+		archiveDir = l.archive.Dir
+	}
+	if isEpisodeArchivedOnDisk(podDir, mp3Path, archivedEpisodeSet(podDir), archiveDir) {
+		return false
+	}
+	return !episode.IsAllAds(mp3Path) && !episode.IsEpisodeClean(mp3Path)
+}
+
+// PendingUncleanedItems returns uncleaned, non-archived episodes on disk in p
+// that are not already in p's ad-removal queue, without modifying the queue.
+func (l *Library) PendingUncleanedItems(p PodcastDirEntry) ([]QueueItem, error) {
+	entries, err := episode.ReadQueue(p.Dir)
+	if err != nil {
+		return nil, err
+	}
+	archiveDir := ""
+	if l != nil {
+		archiveDir = l.archive.Dir
+	}
+	byName, byPath := queuedAudioIndex(p.Dir, entries)
+	var pending []QueueItem
+	for _, mp3 := range uncleanedPodcastAudioPaths(p.Dir, archiveDir) {
+		fn := QueueFilename(p.Dir, mp3)
+		if byName[strings.ToLower(fn)] || byPath[filepath.Clean(mp3)] {
+			continue
+		}
+		title := EpisodeTitleFromPath(mp3)
+		if title == "" {
+			title = util.StripExt(fn)
+		}
+		pending = append(pending, QueueItem{
+			PodcastID:  p.ShortID,
+			EpisodeID:  EpisodeShortIDReadOnly(p.Dir, p.ShortID, mp3),
+			Title:      title,
+			AudioPath:  mp3,
+			PodcastDir: p.Dir,
+			Filename:   fn,
+		})
+	}
+	return pending, nil
+}
+
+func enqueuePodcastWithArchive(podDir, archiveDir string) (int, error) {
+	paths := uncleanedPodcastAudioPaths(podDir, archiveDir)
+	if len(paths) == 0 {
 		return 0, nil
 	}
 
 	added := 0
 	err := episode.UpdateQueue(podDir, func(entries []string) []string {
-		existing := make(map[string]bool, len(entries))
-		for _, e := range entries {
-			existing[strings.ToLower(e)] = true
-		}
-		for _, fn := range candidates {
-			if existing[strings.ToLower(fn)] {
+		byName, byPath := queuedAudioIndex(podDir, entries)
+		for _, mp3 := range paths {
+			fn := QueueFilename(podDir, mp3)
+			key := strings.ToLower(fn)
+			cleanPath := filepath.Clean(mp3)
+			if byName[key] || byPath[cleanPath] {
 				continue
 			}
 			entries = append(entries, fn)
-			existing[strings.ToLower(fn)] = true
+			byName[key] = true
+			byPath[cleanPath] = true
 			added++
 		}
 		return entries
@@ -238,6 +309,87 @@ func EnqueuePodcast(podDir string) (int, error) {
 		return 0, err
 	}
 	return added, nil
+}
+
+func uncleanedPodcastAudioPaths(podDir, archiveDir string) []string {
+	if isUnderArchiveDir(podDir, archiveDir) {
+		return nil
+	}
+	archivedRel := archivedEpisodeSet(podDir)
+	var paths []string
+	for _, mp3 := range util.FindMP3Files(podDir) {
+		if !episode.IsQueueAudioPath(mp3) {
+			continue
+		}
+		if isEpisodeArchivedOnDisk(podDir, mp3, archivedRel, archiveDir) {
+			continue
+		}
+		if episode.IsAllAds(mp3) || episode.IsEpisodeClean(mp3) {
+			continue
+		}
+		paths = append(paths, mp3)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+func queuedAudioIndex(podDir string, entries []string) (map[string]bool, map[string]bool) {
+	byName := make(map[string]bool, len(entries))
+	byPath := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		byName[strings.ToLower(e)] = true
+		if resolved, err := episode.ResolveQueueAudioPath(podDir, e); err == nil {
+			byPath[filepath.Clean(resolved)] = true
+		}
+	}
+	return byName, byPath
+}
+
+func archivedEpisodeSet(podDir string) map[string]bool {
+	m, err := LoadArchiveManifest(podDir)
+	if err != nil || m == nil || len(m.Episodes) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(m.Episodes))
+	for _, ep := range m.Episodes {
+		if ep.Filename == "" {
+			continue
+		}
+		set[strings.ToLower(filepath.ToSlash(filepath.Clean(ep.Filename)))] = true
+	}
+	return set
+}
+
+func isEpisodeArchivedOnDisk(podDir, mp3Path string, archivedRel map[string]bool, archiveDir string) bool {
+	if isUnderArchiveDir(mp3Path, archiveDir) || episode.IsArchived(mp3Path) {
+		return true
+	}
+	if len(archivedRel) == 0 {
+		return false
+	}
+	rel := strings.ToLower(filepath.ToSlash(filepath.Clean(QueueFilename(podDir, mp3Path))))
+	return archivedRel[rel]
+}
+
+func isUnderArchiveDir(path, archiveDir string) bool {
+	if strings.TrimSpace(archiveDir) == "" {
+		return false
+	}
+	rel, err := filepath.Rel(canonicalDirPath(archiveDir), canonicalDirPath(path))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func canonicalDirPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
 }
 
 // ClearPodcastQueue empties one podcast's ad-removal queue, also clearing the

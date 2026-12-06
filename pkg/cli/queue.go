@@ -26,7 +26,7 @@ func resolveQueueSubcmdArgs(subcmd string, args []string) (string, []string) {
 		return "list", args
 	}
 	switch strings.ToLower(args[0]) {
-	case "priority", "list", "add", "today", "latest", "remove", "clear", "run", "recut", "export", "audit":
+	case "priority", "list", "add", "today", "latest", "remove", "clear", "run", "rescan", "recut", "export", "audit":
 		return strings.ToLower(args[0]), args[1:]
 	default:
 		return "list", args
@@ -91,6 +91,12 @@ func runQueueCommand(cfg Config, cli CLIOptions) error {
 			target = args[0]
 		}
 		return handleQueueRun(lib, cfg, cli, target)
+	case "rescan":
+		target := ""
+		if len(args) > 0 {
+			target = args[0]
+		}
+		return handleQueueRescan(lib, cfg, cli, target)
 	case "recut":
 		cli.Recut = true
 		cli.ProcSubcmd = "recut"
@@ -103,7 +109,7 @@ func runQueueCommand(cfg Config, cli CLIOptions) error {
 		cli.ProcSubcmd = "audit"
 		return adremoval.RunTranscriptAudit(cfg, args, cli.ProcOptions, reporter(cli))
 	default:
-		return fmt.Errorf("unknown queue action %q (use list, add, today, latest, remove, clear, run, recut, export, or audit)", subcmd)
+		return fmt.Errorf("unknown queue action %q (use list, add, today, latest, remove, clear, run, rescan, recut, export, or audit)", subcmd)
 	}
 }
 
@@ -192,7 +198,7 @@ func handleQueueAdd(w io.Writer, lib *podcast.Library, targets []string) error {
 			entries := lib.QueuePodcasts()
 			totalAdded := 0
 			for _, p := range entries {
-				count, err := podcast.EnqueuePodcast(p.Dir)
+				count, err := lib.EnqueueUncleanedPodcast(p.Dir)
 				if err != nil {
 					return err
 				}
@@ -224,7 +230,7 @@ func handleQueueAdd(w io.Writer, lib *podcast.Library, targets []string) error {
 			}
 		} else if res.IsPodcast() {
 			pod := res.Podcast
-			count, err := podcast.EnqueuePodcast(pod.Dir)
+			count, err := lib.EnqueueUncleanedPodcast(pod.Dir)
 			if err != nil {
 				return err
 			}
@@ -306,6 +312,10 @@ func handleQueueRun(lib *podcast.Library, cfg Config, cli CLIOptions, target str
 	if err != nil {
 		return err
 	}
+	return finishQueueRun(items, cfg, cli)
+}
+
+func finishQueueRun(items []queueEpisodeItem, cfg Config, cli CLIOptions) error {
 	podcast.SortQueueItems(items)
 	if len(items) == 0 {
 		fmt.Fprintln(progressFor(cli), "AdR queue is currently empty.")
@@ -387,6 +397,7 @@ func buildQueueCommand(opts *CLIOptions, action *string) clihelp.Command {
 			buildQueueRemoveSubcommand(opts, action),
 			buildQueueClearSubcommand(opts, action),
 			buildQueueRunSubcommand(opts, action),
+			buildQueueRescanSubcommand(opts, action),
 			buildQueueRecutSubcommand(opts, action),
 			buildQueueExportSubcommand(opts, action),
 			buildQueueAuditSubcommand(opts, action),
@@ -411,6 +422,10 @@ func buildQueueCommand(opts *CLIOptions, action *string) clihelp.Command {
 			{
 				Line:        "pod queue run",
 				Description: "Process ad removal on all queued episodes",
+			},
+			{
+				Line:        "pod queue rescan",
+				Description: "Scan disk for uncleaned non-archived episodes, queue them, and remove ads",
 			},
 			{
 				Line:        "pod queue recut",

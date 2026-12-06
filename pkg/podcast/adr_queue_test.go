@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"pod/pkg/episode"
+	"pod/pkg/types"
 )
 
 func queueFixture(t *testing.T) (root, podDir string) {
@@ -150,5 +151,148 @@ func TestQueueFilenameIsRelativeInsideThePodcast(t *testing.T) {
 	// Outside the podcast directory, only the base name is meaningful.
 	if got := QueueFilename("/lib/Show", "/elsewhere/ep1.mp3"); got != "ep1.mp3" {
 		t.Errorf("outside the podcast: got %q", got)
+	}
+}
+
+func markPodcastTestEpisodeClean(t *testing.T, audioPath string) {
+	t.Helper()
+	st := episode.GetOrCreateEpisodeStatus(audioPath)
+	st.Status = types.StateDone
+	if err := episode.SaveEpisodeStatus(episode.StatusPathFor(audioPath), st); err != nil {
+		t.Fatal(err)
+	}
+	base := audioPath[:len(audioPath)-len(filepath.Ext(audioPath))]
+	transcript := `{"text":"This episode contains a full transcript with plenty of speech text for testing."}`
+	if err := os.WriteFile(base+".transcript.json", []byte(transcript), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnqueuePodcastSkipsArchivedCleanAndAllAdsEpisodes(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	podDir := filepath.Join(root, "Show")
+	if err := os.MkdirAll(filepath.Join(podDir, "archive"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(podDir, "2026"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile := func(path string) string {
+		if err := os.WriteFile(path, []byte("audio"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	activeUncleaned := writeFile(filepath.Join(podDir, "active.mp3"))
+	nestedLegacy := writeFile(filepath.Join(podDir, "2026", "nested.mp3"))
+	cleanEp := writeFile(filepath.Join(podDir, "clean.mp3"))
+	archivedStatusEp := writeFile(filepath.Join(podDir, "status_archived.mp3"))
+	manifestArchivedEp := writeFile(filepath.Join(podDir, "manifest_archived.mp3"))
+	allAdsEp := writeFile(filepath.Join(podDir, "all_ads.mp3"))
+	writeFile(filepath.Join(podDir, "archive", "in_archive_dir.mp3"))
+
+	markPodcastTestEpisodeClean(t, cleanEp)
+
+	stArch := episode.GetOrCreateEpisodeStatus(archivedStatusEp)
+	stArch.Status = types.StateArchived
+	if err := episode.SaveEpisodeStatus(episode.StatusPathFor(archivedStatusEp), stArch); err != nil {
+		t.Fatal(err)
+	}
+
+	stAllAds := episode.GetOrCreateEpisodeStatus(allAdsEp)
+	stAllAds.Status = types.StateAllAds
+	if err := episode.SaveEpisodeStatus(episode.StatusPathFor(allAdsEp), stAllAds); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := AddOrUpdateArchivedEpisode(podDir, ArchivedEpisode{
+		Filename: filepath.Base(manifestArchivedEp),
+		Title:    "Archived In Manifest",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-populate legacy bare filename for nested episode to confirm deduplication.
+	episode.AddToQueue(podDir, filepath.Base(nestedLegacy))
+
+	n, err := EnqueuePodcast(podDir)
+	if err != nil {
+		t.Fatalf("EnqueuePodcast: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("added %d episodes, want 1 (only active.mp3)", n)
+	}
+
+	entries, err := episode.ReadQueue(podDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0] != "nested.mp3" || entries[1] != filepath.Base(activeUncleaned) {
+		t.Fatalf("queue entries = %v, want [nested.mp3 active.mp3]", entries)
+	}
+}
+
+func TestLibraryQueuePodcastsExcludesConfiguredArchiveDir(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	activeDir := filepath.Join(root, "ActiveShow")
+	coldArchive := filepath.Join(root, "cold_storage")
+	archivedShow := filepath.Join(coldArchive, "ArchivedShow")
+	for _, dir := range []string{activeDir, archivedShow} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "ep.mp3"), []byte("audio"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	lib := Open(Config{PodcastsDir: root}, nil, nil).WithArchive(ArchiveOptions{
+		Enabled: true,
+		Dir:     coldArchive,
+	})
+
+	podcasts := lib.QueuePodcasts()
+	if len(podcasts) != 1 || podcasts[0].FolderName != "ActiveShow" {
+		t.Fatalf("QueuePodcasts = %+v, want only ActiveShow", podcasts)
+	}
+
+	added, err := lib.EnqueueUncleanedPodcast(archivedShow)
+	if err != nil {
+		t.Fatalf("EnqueueUncleanedPodcast on archive dir: %v", err)
+	}
+	if added != 0 {
+		t.Fatalf("expected 0 added from configured archive dir, got %d", added)
+	}
+}
+
+func TestPendingUncleanedItemsDoesNotModifyQueue(t *testing.T) {
+	t.Parallel()
+	root, podDir := queueFixture(t)
+	episode.AddToQueue(podDir, "ep1.mp3")
+
+	lib := Open(Config{PodcastsDir: root}, nil, nil)
+	podcasts := lib.QueuePodcasts()
+	if len(podcasts) != 1 {
+		t.Fatalf("expected 1 podcast, got %d", len(podcasts))
+	}
+
+	pending, err := lib.PendingUncleanedItems(podcasts[0])
+	if err != nil {
+		t.Fatalf("PendingUncleanedItems: %v", err)
+	}
+	if len(pending) != 1 || pending[0].Filename != "ep2.mp3" {
+		t.Fatalf("pending = %+v, want [ep2.mp3]", pending)
+	}
+
+	entries, err := episode.ReadQueue(podDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0] != "ep1.mp3" {
+		t.Fatalf("queue modified by PendingUncleanedItems: %v", entries)
 	}
 }

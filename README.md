@@ -235,6 +235,7 @@ pod library timeline         # Display online availability timestamps table
 pod queue list
 pod queue add e12345
 pod queue today             # Queue downloaded, uncleaned episodes published today (local date)
+pod queue rescan            # Scan disk for uncleaned non-archived episodes, queue them, and remove ads
 pod queue priority tdbwg 8   # Persist podcast priority (0–10; default 0)
 pod queue priority tdbwg     # Show the podcast's priority
 pod rm_ads e79636            # Queue this episode at priority 10 and process it immediately

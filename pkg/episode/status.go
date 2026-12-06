@@ -200,6 +200,12 @@ func IsAllAds(audioPath string) bool {
 	return err == nil && st != nil && st.Status == types.StateAllAds
 }
 
+// IsArchived reports whether an episode's status records it as archived.
+func IsArchived(audioPath string) bool {
+	st, err := LoadEpisodeStatus(StatusPathFor(audioPath))
+	return err == nil && st != nil && st.Status == types.StateArchived
+}
+
 func IsEpisodeCompleted(audioPath string) bool {
 	statPath := StatusPathFor(audioPath)
 	st, err := LoadEpisodeStatus(statPath)
